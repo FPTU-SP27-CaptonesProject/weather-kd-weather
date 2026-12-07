@@ -1,0 +1,49 @@
+# Module 3 — WeatherNet v4 (protocol weather-kd-protocol-v4). Outputs 4 independent probabilities
+# [p_benign, p_rain, p_fog, p_snow] (BCEWithLogits), trained on the student distribution of data-v4.
+seed: 2027
+
+data:
+  repo_id: doancuavahk/weather-kd-bdd100k-acdc-processed   # PROCESSED repo (data-v4)
+  revision: "<data-v4-commit-sha>"
+  release_path: releases/data-v4
+  local_dir: null
+
+output:
+  path: work/weather-v4
+  repo_id: <HF_ORG>/weather-kd-weather-encoder     # Hugging Face MODEL repo
+
+artifact:
+  version: v4
+  path_in_repo: weather-v4
+  tag: weather-v4
+
+policy:
+  strict_source_isolation: true      # refuse any teacher-branch source in WeatherNet / student manifests
+
+manifests:
+  train: weather_multilabel_train    # = student_train: benign / rain / raw fog / snow + depth fog + rain+fog + snow+fog
+  val: weather_multilabel_val        # calibration + thresholds + checkpoint selection
+
+model:
+  backbone: mobilenet_v3_small       # independent of the detector family
+  pretrained: true                   # torchvision ImageNet weights
+  dropout: 0.2
+  image_hw: [224, 384]               # keeps the 16:9 scene layout
+
+train:
+  device: auto
+  epochs: 20
+  batch_size: 64
+  workers: 8
+  lr: 0.001
+  weight_decay: 0.0001
+  warmup_iters: 300
+  amp: true
+  max_pos_weight: 20.0
+
+evaluate:                            # undefined_weather_ood_test is never used here (no trusted weather label)
+  test: [bdd_test, bdd_real_fog_test, synthetic_rain_fog_test, synthetic_snow_fog_test]
+  optional_test: [acdc_fog_test]     # evaluated only when the data release ships it
+
+cache:                               # every manifest the gate needs (training + held-out gate analysis)
+  manifests: [student_train, student_val, bdd_test, bdd_real_fog_test, synthetic_rain_fog_test, synthetic_snow_fog_test]

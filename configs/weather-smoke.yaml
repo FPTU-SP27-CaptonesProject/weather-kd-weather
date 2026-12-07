@@ -1,0 +1,6 @@
+extends: weather-v4.yaml
+smoke: true
+data: {repo_id: null, revision: local, local_dir: fixture/processed_mirror}
+output: {path: work/weather-smoke, repo_id: null}
+model: {pretrained: false, image_hw: [96, 160]}
+train: {device: cpu, epochs: 2, batch_size: 16, workers: 0, amp: false, warmup_iters: 2}
