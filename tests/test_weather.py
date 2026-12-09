@@ -50,7 +50,8 @@ def test_validation_report_has_plan_sections():
     rep = weather_validation_report(p, y, np.ones_like(y), LABELS, {n: 0.5 for n in LABELS}, conds)
     assert set(rep["per_label"]["fog"]) >= {"precision", "recall", "f1", "ap", "auroc", "ece", "brier"}
     assert rep["single_condition_confusion_argmax"]["rain"] == {"benign": 0, "rain": 20, "fog": 0, "snow": 0}
-    assert rep["mixed_weather"]["rain+fog"] == {"n": 20, "exact_match": 1.0, "subset_accuracy": 1.0}
+    assert rep["mixed_weather"]["rain+fog"] == {"n": 20, "exact_match": 1.0, "subset_accuracy": 1.0,
+                                                "both_label_recall": 1.0, "label_recall": {"rain": 1.0, "fog": 1.0}}
     assert rep["mixed_weather"]["snow+fog"]["exact_match"] == 1.0
 
 

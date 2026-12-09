@@ -143,9 +143,33 @@ def weather_validation_report(probs: np.ndarray, targets: np.ndarray, mask: np.n
     mixed = {}
     for c in sorted({c for c in conditions if "+" in c}):
         rows = conds == c
+        parts = [lab for lab in c.split("+") if lab in labels]
         mixed[c] = {"n": int(rows.sum()),
                     "exact_match": float((pred[rows] == truth[rows]).all(1).mean()),
-                    "subset_accuracy": float((pred[rows] >= truth[rows]).all(1).mean())}
+                    "subset_accuracy": float((pred[rows] >= truth[rows]).all(1).mean()),
+                    # both true labels predicted (e.g. rain AND fog), and the recall of each of them
+                    "both_label_recall": float(pred[rows][:, [labels.index(x) for x in parts]].all(1).mean()),
+                    "label_recall": {x: float(pred[rows][:, labels.index(x)].mean()) for x in parts}}
     met["single_condition_confusion_argmax"] = confusion
     met["mixed_weather"] = mixed
+    full = mask.min(1) > 0
+    met["subset_accuracy"] = float((pred[full] >= truth[full]).all(1).mean()) if full.any() else float("nan")
+    eces = [v["ece"] for v in met["per_label"].values() if not np.isnan(v["ece"])]
+    briers = [v["brier"] for v in met["per_label"].values() if not np.isnan(v["brier"])]
+    met["ece_mean"] = float(np.mean(eces)) if eces else float("nan")
+    met["brier_mean"] = float(np.mean(briers)) if briers else float("nan")
+    return met
+
+
+MONITOR_THRESHOLD = 0.5
+
+
+def epoch_monitor(logits: np.ndarray, targets: np.ndarray, mask: np.ndarray, labels: list[str],
+                  conditions: list[str]) -> dict:
+    """Validation metrics of one epoch, for monitoring only: raw sigmoid probabilities and a FIXED 0.5 threshold.
+    No Platt calibration and no threshold search happen here (those run once, on best.pt, after training)."""
+    probs = 1.0 / (1.0 + np.exp(-np.asarray(logits, np.float64)))
+    met = weather_validation_report(probs, targets, mask, labels, {n: MONITOR_THRESHOLD for n in labels}, conditions)
+    met.pop("single_condition_confusion_argmax", None)
+    met["monitor_threshold"] = MONITOR_THRESHOLD
     return met

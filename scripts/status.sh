@@ -17,3 +17,11 @@ echo "== outputs ($WKD_ROOT/out, one directory per input-lock set)"
 if compgen -G "$WKD_ROOT/out/*" >/dev/null; then du -sh "$WKD_ROOT"/out/* 2>/dev/null | sed 's/^/  /'; else echo "  none"; fi
 echo "== WeatherNet checkpoints (resume.pt = last completed epoch)"
 ls -l "$WKD_ROOT"/out/*/checkpoints/ 2>/dev/null | sed 's/^/  /' || echo "  none"
+echo "== pilots (local only, never handed off): runs + work/weather-pilot*/"
+PY -m wkd_data.runlog status --runs-dir "$WKD_RUNS_DIR" --module weather-kd-weather-pilot | sed 's/^/  /'
+for d in "$REPO_DIR"/work/weather-pilot*/; do
+  [[ -d "$d" ]] || continue
+  n=$( [[ -f "$d/epoch_metrics.jsonl" ]] && wc -l < "$d/epoch_metrics.jsonl" || echo 0 )
+  r=$( [[ -f "$d/pilot_report.json" ]] && PY -c 'import json,sys; print("PASSED" if json.load(open(sys.argv[1]))["passed"] else "FAILED")' "$d/pilot_report.json" || echo "no report" )
+  echo "  $d  epochs_logged=$n  $r"
+done

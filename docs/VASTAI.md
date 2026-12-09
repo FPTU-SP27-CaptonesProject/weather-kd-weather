@@ -24,8 +24,9 @@ Attach a volume of your own and keep everything on it:
 ├── .venv/           # created by bootstrap_vast.sh
 ├── hf-cache/        # HF_HOME (re-creatable)
 ├── torch-cache/     # TORCH_HOME (re-creatable)
-├── runs/            # one folder per real-run transaction (run.json, logs, SUCCESS)
-└── out/<lock-id>/   # outputs, one folder per set of input locks
+├── runs/            # one folder per transaction, real run or pilot (run.json, <step>.log e.g. train.log, SUCCESS)
+├── out/<lock-id>/   # full-run outputs, one folder per set of input locks
+└── weather-kd-weather/work/weather-pilot[-<name>]/   # pilots: local only, never uploaded or handed off
 /workspace/handoffs/ # handoff files you received and published
 ```
 
@@ -60,7 +61,41 @@ PyTorch), installs this repository and runs an import test. It never overwrites 
 
 Training writes `out/<lock-id>/checkpoints/resume.pt` after every epoch (model, optimizer, scheduler, scaler, history, RNG and a fingerprint of the config + data handoff). `./scripts/run_real.sh --input-lock ... --resume` continues from it; a resume file of another config or data revision is refused.
 
-`./scripts/status.sh` prints every run, its input-lock hashes, its last step and the exact resume command.
+`./scripts/status.sh` prints every run, its input-lock hashes, its last step and the exact resume command, then
+the pilot runs and pilot folders (epochs logged, PASSED / FAILED).
+
+### Pilot first, then the full run
+
+After `run_smoke.sh`, run a pilot on the real data-v4 (README section 6.2–6.3):
+
+```bash
+./scripts/run_pilot.sh --input-lock /workspace/handoffs/handoff-data-v4.yaml --profile rtx-4090
+```
+
+It checks that:
+
+* real images decode;
+* the GPU does not run out of memory;
+* the loss is finite and falls;
+* all four labels appear in validation.
+
+The pilot is a transaction of its own (`weather-kd-weather-pilot`): a stopped pilot continues with `--resume` and
+never blocks `run_real.sh`. A changed hyper-parameter needs `--new-run`, which uses a new folder and never
+overwrites the old one. Pilot output is local only (`is_pilot: true`): `upload_artifacts.py` and
+`publish_handoff.py` refuse it, and no pilot handoff ever exists for Module 4.
+
+### Watching the metrics
+
+Every epoch prints one line (`epoch=03/20 loss=... val_mAP=... macro_F1=... fog_AP=... fog_R=... ECE=... time=...`)
+and rewrites `epoch_metrics.csv` / `epoch_metrics.jsonl` in the output folder. From a second SSH session:
+
+```bash
+ls -t /workspace/weather-kd-weather/runs/ | head -3                       # newest run id first
+tail -n 100 -f /workspace/weather-kd-weather/runs/<run-id>/train.log
+```
+
+These validation numbers use a fixed 0.5 threshold and uncalibrated probabilities, for monitoring only; the
+calibrated report is written once, after training.
 
 ## 6. Troubleshooting
 
@@ -73,6 +108,9 @@ Training writes `out/<lock-id>/checkpoints/resume.pt` after every epoch (model, 
 | `PolicyError: ... non-student (teacher-branch) samples` | the data release is not a valid data-v4; ask Member 1, never relax the policy. |
 | `ResumeMismatchError` | the config or data handoff changed since the interruption: start a new run (`--new-run`). |
 | `encoder changed after calibration/freezing` | re-run the train step; never edit the artifact by hand. |
+| out of memory in the pilot | lower the batch: `--new-run --set train.batch_size=8`; record the working value in `configs/gpu-profiles/rtx-4090.yaml` |
+| `PILOT FAILED` (report step) | read the `[FAIL]` lines of `pilot_report.json`; fix, then `--new-run` |
+| `pilot artifacts must not ...` | expected: pilots are local only; train the final config with `run_real.sh` |
 
 ## 7. Cleanup (safe order)
 

@@ -1,0 +1,40 @@
+# Module 3 PILOT: a small run on the REAL processed data-v4 before the full training (plan: module-3 pilot).
+# Local only: `pilot: true` makes upload_artifacts.py and publish_handoff.py refuse, release.json carries
+# `is_pilot: true` (those marks are checked too, so dropping `pilot: true` from a config does not get a pilot through).
+#
+#   ./scripts/run_pilot.sh --input-lock /workspace/handoffs/handoff-data-v4.yaml [--profile rtx-4090]
+#   ./scripts/run_pilot.sh ... --new-run --set train.lr=0.0003      # changed hyper-parameter -> new folder
+#   ./scripts/run_pilot.sh ... --name lr3e-4 --set train.lr=0.0003  # or name the folder yourself
+#
+# The numbers below are a technical starting point (does the pipeline run, does the loss fall, do all four labels
+# appear), NOT final hyper-parameters.  Tune on train/validation only; final values go into weather-v4.yaml.
+extends: weather-v4.yaml
+
+pilot: true
+max_samples_per_manifest: 64         # applied to train AND validation, deterministically
+pilot_selection: stratified          # round-robin over weather_protocol groups in manifest order (every label present)
+
+output:
+  path: work/weather-pilot           # never out/<lock-id>/ of the full run; --name X -> work/weather-pilot-X,
+                                     # --new-run on an existing folder -> work/weather-pilot-<UTC timestamp>
+  repo_id: null
+
+train:
+  epochs: 3
+  batch_size: 16
+  workers: 2
+
+# Re-applied AFTER the GPU profile (which would otherwise set batch_size/workers of the full run); --set wins.
+pilot_train:
+  epochs: 3
+  batch_size: 16
+  workers: 2
+
+# The pilot tunes on train/validation only: no test / OOD / ACDC manifest is read.
+evaluate:
+  test: []
+  optional_test: []
+
+# No probability caches: a pilot never feeds the adaptive gate.
+cache:
+  manifests: []

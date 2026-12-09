@@ -7,13 +7,17 @@ import sys
 from wkd_data.hub import upload_folder
 from wkd_data.utils import write_json
 from wkd_weather.cli import parse
-from wkd_weather.pipeline import WeatherContext, write_weather_release
+from wkd_weather.pipeline import PilotArtifactError, WeatherContext, write_weather_release
 
 
 def main() -> int:
     cfg = parse(__doc__)
     ctx = WeatherContext(cfg)
-    rel = write_weather_release(ctx)
+    try:
+        rel = write_weather_release(ctx)
+    except PilotArtifactError as e:
+        print(f"REFUSED: {e}")             # "pilot artifacts must not be uploaded (...)"
+        return 2
     if rel.get("is_smoke"):
         print("smoke artifacts are not uploaded")
         return 0

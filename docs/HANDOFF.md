@@ -30,6 +30,12 @@ can READ the input).
 * Receiver: weather-kd-distill (Member 4); weather-kd-experiments (Member 5) receives the same file.
 * Checksums: `weather_encoder.pt`, calibration, metrics, `weather_validation_report.json` and every probability cache.
 * Published only after: the encoder sha256 equals the calibrated one, the validation report exists, and each probability cache covers exactly its manifest's image ids with 4 labels in the order `[benign, rain, fog, snow]`.
+* Never from a pilot. A pilot (`configs/weather-pilot.yaml`, `./scripts/run_pilot.sh`) is local only:
+  * `publish_handoff.py` refuses it (`pilot artifacts must not produce a handoff`);
+  * `upload_artifacts.py` refuses it (`pilot artifacts must not be uploaded`);
+  * its `release.json` says `is_pilot: true`.
+
+  A real handoff records `pilot: false`, and its artifact's `release.json` says `is_pilot: false`.
 
 Example:
 

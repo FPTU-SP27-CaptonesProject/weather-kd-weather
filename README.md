@@ -83,13 +83,86 @@ mkdir -p /workspace/handoffs && cp <received>/handoff-data-v4.yaml /workspace/ha
 cp configs/input.example.yaml configs/input.local.yaml && nano configs/input.local.yaml
 ```
 
-## 6. Smoke test (before any real run)
+## 6. Smoke test and pilot (before the real run)
+
+### 6.1 Smoke test: does the code work?
 
 ```bash
 ./scripts/run_smoke.sh      # pytest + scripts/smoke_test.py on the data-v4 toy fixture (CPU, no token)
 ```
 
 The smoke output is flagged `is_smoke` and can never be uploaded or handed off.
+
+### 6.2 Pilot on the real data-v4: does training behave?
+
+A pilot is a **small, local-only** training run on the real processed release, done before the full run. It is
+for finding data, label, imbalance or out-of-memory problems and for choosing a reasonable range of
+hyper-parameters. **A pilot is not a result and is never handed off to Module 4.**
+
+```bash
+./scripts/run_pilot.sh --input-lock /workspace/handoffs/handoff-data-v4.yaml --profile rtx-4090
+# another configuration: --new-run (new folder) or --name; --set changes one value
+./scripts/run_pilot.sh --input-lock /workspace/handoffs/handoff-data-v4.yaml --name lr3e-4 --set train.lr=0.0003
+```
+
+* **Config.** [configs/weather-pilot.yaml](configs/weather-pilot.yaml) extends `weather-v4.yaml` with:
+  * `pilot: true`;
+  * `max_samples_per_manifest: 64`, applied to train **and** validation;
+  * `pilot_selection: stratified`: a deterministic round-robin over benign / rain / fog / snow / rain+fog /
+    snow+fog in manifest order, so every run reads the same sample ids;
+  * 3 epochs, batch 16, 2 workers. These are kept even with `--profile`; an explicit `--set` wins.
+
+  These are technical starting values, not final hyper-parameters. Test, OOD and ACDC manifests are **not
+  read**, and no probability cache is written.
+* **Steps.** `preflight` → `train` → `report` → `SUCCESS (local only)`. `run_pilot.sh` never calls
+  `cache_weather_probabilities.py`, `upload_artifacts.py` or `publish_handoff.py`. Its transactions are recorded as
+  `weather-kd-weather-pilot`, so they never block or mix with `run_real.sh`.
+* **Old results are never overwritten.**
+  * `--resume` continues an interrupted pilot in its own folder. It is refused if a hyper-parameter or the data
+    handoff changed.
+  * A changed hyper-parameter needs `--new-run`. If the folder already holds results, the pilot goes to a new
+    `work/weather-pilot-<UTC timestamp>/` folder, and `status.sh` prints the resume command for exactly that
+    folder.
+  * `--name X` picks `work/weather-pilot-X/` yourself, which is handy for sweeps.
+* **Output.** In `work/weather-pilot[-<name>]/` of the clone:
+
+  | File | Content |
+  |---|---|
+  | `epoch_metrics.csv` | long/tidy `epoch, split, label, metric, value`, ready for pandas/Excel |
+  | `epoch_metrics.jsonl` | one nested record per epoch |
+  | `pilot_report.json` | technical pass / fail (6.3) |
+  | `artifact/weather_validation_report.json` | calibrated report on `weather_multilabel_val` only |
+  | `artifact/release.json` | `is_pilot: true` |
+
+* **Local only.** `upload_artifacts.py` stops with `pilot artifacts must not be uploaded`, and
+  `publish_handoff.py` stops with `pilot artifacts must not produce a handoff`. Both check the config **and** the
+  marks the pilot leaves in its artifact (`release.json` `is_pilot: true`, `weather_calibration.json`
+  `pilot: true`), so removing `pilot: true` from a config does not get a pilot through. Because Module 3 never
+  produces a handoff for a pilot, Module 4 has no pilot artifact to receive. Never upload a pilot folder by hand.
+
+Tune **only** on train / validation numbers: learning rate, epochs, batch size, augmentation, weight decay or
+architecture. Never look at `bdd_test`, ACDC, OOD or the synthetic mixed-weather tests to choose anything.
+
+### 6.3 From pilot to full run
+
+The pilot passes technically (`pilot_report.json` `passed: true`, report step exit 0) when:
+
+* real images load and decode;
+* the GPU forward/backward runs with no error and no OOM;
+* the train loss is finite and does not increase;
+* every epoch has its metric record;
+* the pilot is marked local only;
+* each of the four labels has validation positives. If one has none, raise `max_samples_per_manifest` and start
+  a new pilot (`--new-run`).
+
+A pilot supports no research conclusion; final results come only from the full run and the fixed evaluation
+protocol. Then:
+
+1. Write the chosen values into `configs/weather-v4.yaml` (or a new versioned final config). Do not copy
+   `pilot: true` or `max_samples_per_manifest` into it.
+2. Commit and push that config **before** the full training; the handoff records the commit.
+3. Run section 7, then check output, cache coverage and the remote handoff (section 8) before sending it to
+   Module 4.
 
 ## 7. Real run, checkpoint / resume, upload
 
@@ -107,7 +180,28 @@ Transaction (`/workspace/weather-kd-weather/runs/<run-id>/run.json`, output in `
   after every epoch (model, optimizer, scheduler, AMP scaler, best score, history, loader and RNG state) and
   continues from the last completed epoch. The resume file carries a fingerprint of the config and of the data
   handoff: a different input is refused (use `--new-run`). Finished steps are skipped.
-* `./scripts/status.sh` prints the open run, the last step, the checkpoints and the resume command.
+* **Per-epoch metrics** (full run and pilot alike). After every epoch the run evaluates `weather_multilabel_val`
+  using raw sigmoid probabilities and a **fixed 0.5 threshold**, for monitoring only. Platt calibration and
+  max-F1 thresholds still run once, on `best.pt`, after training. Recorded each epoch:
+  * train: loss, learning rate, time;
+  * validation aggregate: mAP, macro-F1, exact match, subset accuracy;
+  * each label: AP / precision / recall / F1 / AUROC / ECE / Brier;
+  * rain+fog and snow+fog: exact match and both-label recall.
+
+  Both files `<output>/epoch_metrics.jsonl` and `<output>/epoch_metrics.csv` are rewritten atomically after every
+  epoch, so a resumed run never duplicates an epoch. `train_history.json` keeps the summary and points to these
+  files. One line is printed per epoch:
+
+  ```text
+  epoch=03/20 loss=0.4120 val_mAP=0.8123 macro_F1=0.7012 fog_AP=0.6543 fog_R=0.7100 ECE=0.0450 lr=8.12e-04 time=95.2s *best
+  ```
+
+  The full log is `/workspace/weather-kd-weather/runs/<run-id>/train.log`. Follow it from a second SSH session:
+
+  ```bash
+  tail -n 100 -f /workspace/weather-kd-weather/runs/<run-id>/train.log
+  ```
+* `./scripts/status.sh` prints the open run, the last step, the checkpoints, the pilots and the resume command.
 * `--profile rtx-4090` applies [configs/gpu-profiles/rtx-4090.yaml](configs/gpu-profiles/rtx-4090.yaml);
   its values are **not benchmarked**.
 
@@ -136,6 +230,13 @@ built) is the realistic check.
 | `ResumeMismatchError` | config or handoff changed since the interrupted run: `--new-run` |
 | `encoder changed after calibration/freezing` | re-run (`--new-run`); never edit the artifact by hand |
 | probability coverage failure | the cache step was interrupted: `--resume` re-runs `cache` |
+| `pilot artifacts must not be uploaded` / `... produce a handoff` | expected for a pilot: train the final config with `run_real.sh` |
+| `... already holds a pilot` | `--resume` to continue that pilot, `--new-run` (new folder) or `--name <new>` |
+| `ResumeMismatchError` in a pilot | a hyper-parameter changed: `--new-run` |
+| `validation has NO positive sample for [...]` | pilot too small for that label: raise `max_samples_per_manifest`, `--new-run`; in a full run report it to Member 1 |
+| `PILOT FAILED` (report step) | read the `[FAIL]` lines / `pilot_report.json`, fix, then `--new-run` |
 
 Cleanup: only after `SUCCESS` and the remote validation above, delete `out/<lock-id>/checkpoints/resume.pt`.
-Keep `artifact/` until Member 4 confirms the handoff. Never delete anything on the Hub.
+Keep `artifact/` until Member 4 confirms the handoff. Never delete anything on the Hub. Pilot folders
+(`work/weather-pilot*/`) are local only: keep `epoch_metrics.csv` and `pilot_report.json` as the record of how the
+hyper-parameters were chosen; their `checkpoints/` can be deleted at any time.

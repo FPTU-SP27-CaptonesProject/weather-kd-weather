@@ -12,7 +12,7 @@ from pathlib import Path
 from wkd_data.handoff import HANDOFF_NAME, HandoffError, publish_handoff
 from wkd_data.utils import read_json, sha256_file
 from wkd_weather.cli import parse
-from wkd_weather.pipeline import WeatherContext, check_probability_coverage
+from wkd_weather.pipeline import PilotArtifactError, WeatherContext, check_probability_coverage, refuse_pilot
 
 
 def _extra(ap):
@@ -23,6 +23,11 @@ def _extra(ap):
 def main() -> int:
     cfg = parse(__doc__, _extra)
     ctx = WeatherContext(cfg)
+    try:
+        refuse_pilot(ctx, "produce a handoff")
+    except PilotArtifactError as e:
+        print(f"REFUSED: {e}")             # "pilot artifacts must not produce a handoff (...)"
+        return 2
     calib = read_json(ctx.artifact / "weather_calibration.json")
     if sha256_file(ctx.artifact / "weather_encoder.pt") != calib["encoder_sha256"]:
         print("weather_encoder.pt changed after calibration: re-run train_weather.py")
@@ -43,7 +48,8 @@ def main() -> int:
             ["release.json", "weather_encoder.pt", "weather_calibration.json", "weather_metrics.csv",
              "weather_validation_report.json", f"weather_probabilities/{mv}/*"],
             out, extra={"weather_labels": ctx.labels, "encoder_sha256": calib["encoder_sha256"],
-                        "cache_coverage": coverage, "manifest_version": mv, "smoke": bool(cfg.get("smoke"))},
+                        "cache_coverage": coverage, "manifest_version": mv, "smoke": bool(cfg.get("smoke")),
+                        "pilot": False},
             upload=not cfg["_args"].get("no_upload"), repo_dir=Path(__file__).resolve().parents[1])
     except HandoffError as e:
         print(f"handoff NOT published: {e}")
