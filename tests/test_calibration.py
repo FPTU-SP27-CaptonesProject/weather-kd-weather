@@ -189,3 +189,60 @@ def test_cached_probabilities_match_the_stored_calibration(mirror, tmp_path):
         require_valid_calibration(real, cal)                    # never cached / released outside smoke
     with pytest.raises(CalibrationError, match="re-run"):
         require_valid_calibration(ctx, {**cal, "method": "per_label_platt_on_logits"})
+
+
+def _informative_logits(ctx):
+    """Replace the fixture encoder's (near-constant) logits by logits that follow the labels, so the real
+    calibration code fits every label (the tiny untrained fixture model cannot)."""
+    from wkd_weather.data import targets_and_mask
+
+    def logits(model, rows):
+        t, _ = targets_and_mask(rows)
+        rng = np.random.default_rng(len(rows))
+        return (3.0 * (2 * t - 1) + rng.normal(0, 1.5, t.shape)).astype(np.float32)
+
+    ctx.logits = logits
+    return ctx
+
+
+def test_rejected_calibration_blocks_the_stale_artifact_of_an_earlier_run(mirror, tmp_path):
+    """Regression: a rejected calibration in an output folder that already holds a VALID artifact must not let
+    that older artifact be cached / released (it is not deleted either)."""
+    from wkd_data.config import deep_merge
+    from wkd_weather.pipeline import (REJECTED_CALIBRATION, WeatherContext, cache_probabilities,
+                                      calibrate_and_evaluate, train_encoder, write_weather_release)
+
+    out = tmp_path / "run"
+    # 1. a valid artifact + calibration (every label fitted; the fixture's train split has all four labels)
+    good_cfg = deep_merge(_cfg(mirror, out), {"manifests": {"val": "weather_multilabel_train"}})
+    good = _informative_logits(WeatherContext(good_cfg))
+    best = train_encoder(good)
+    cal = calibrate_and_evaluate(good, best)
+    assert cal["valid"] is True and not cal["invalid_labels"]
+    cache_probabilities(good)
+    write_weather_release(good)
+    old = {f: (good.artifact / f).read_bytes() for f in ("weather_encoder.pt", "weather_calibration.json",
+                                                           "release.json")}
+
+    # 2. a later, invalid calibration in the SAME output folder (fixture validation split has no snow)
+    bad = WeatherContext(_cfg(mirror, out))
+    bad.smoke = False
+    with pytest.raises(CalibrationError, match="rejected"):
+        calibrate_and_evaluate(bad, best)
+    rejected = out / REJECTED_CALIBRATION
+    assert rejected.exists() and not (good.artifact / REJECTED_CALIBRATION).exists()   # next to, not in, artifact/
+
+    # 3. + 4. the older (valid) artifact is refused for caching and release, naming the diagnostics file
+    for step in (cache_probabilities, write_weather_release):
+        with pytest.raises(CalibrationError, match="REJECTED") as e:
+            step(good)
+        assert str(rejected) in str(e.value) and "new, clean output folder" in str(e.value)
+
+    # 5. nothing of the earlier artifact was deleted or changed
+    assert {f: (good.artifact / f).read_bytes() for f in old} == old
+
+    # only a calibration that succeeds clears the rejection
+    calibrate_and_evaluate(good, best)
+    assert not rejected.exists()
+    cache_probabilities(good)
+    assert write_weather_release(good)["is_pilot"] is False

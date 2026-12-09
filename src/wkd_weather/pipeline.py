@@ -37,6 +37,7 @@ from .model import build_encoder, load_encoder, masked_bce, save_encoder
 LOG = logging.getLogger("wkd.weather")
 TEST_PREFIXES = ("bdd_test", "bdd_real_fog_test", "acdc", "synthetic_", "undefined_weather")
 OOD_MANIFEST = "undefined_weather_ood_test"
+REJECTED_CALIBRATION = "weather_calibration.rejected.json"     # in ctx.out, next to artifact/ (never inside it)
 
 
 class PolicyError(RuntimeError):
@@ -349,14 +350,14 @@ def calibrate_and_evaluate(ctx: WeatherContext, ckpt: Path) -> dict:
             "smoke": ctx.smoke}
     if bad and not ctx.smoke:
         # stop BEFORE any usable artifact exists; the diagnostics stay next to the run (never in artifact/)
+        # an older artifact/ in this folder is NOT deleted: require_valid_calibration refuses it while this file exists
         ctx.out.mkdir(parents=True, exist_ok=True)
-        write_json(ctx.out / "weather_calibration.rejected.json", base)
+        write_json(ctx.out / REJECTED_CALIBRATION, base)
         raise CalibrationError(
             f"weather calibration rejected for {sorted(bad)}: {bad}. Diagnostics: "
-            f"{ctx.out / 'weather_calibration.rejected.json'}. Nothing was frozen or released. Fix the validation "
+            f"{ctx.out / REJECTED_CALIBRATION}. Nothing was frozen or released. Fix the validation "
             "data (every label needs known positives and negatives) or the calibration parameters, then start a "
             "NEW run (pilot: run_pilot.sh --name <new>).")
-    (ctx.out / "weather_calibration.rejected.json").unlink(missing_ok=True)   # stale diagnostics of an earlier try
     if bad:      # smoke fixture only (never uploaded): unfitted labels get the raw sigmoid, recorded explicitly
         for name in bad:
             cal[name]["applied"] = "raw_sigmoid (smoke only; refused for any other artifact)"
@@ -373,6 +374,9 @@ def calibrate_and_evaluate(ctx: WeatherContext, ckpt: Path) -> dict:
     save_encoder(enc_path, model.cpu(), {**meta, "calibration": calib})
     model.to(ctx.device)
     write_json(ctx.artifact / "weather_calibration.json", {**calib, "encoder_sha256": sha256_file(enc_path)})
+    if not bad:
+        # only a calibration that succeeded (every label fitted) clears the rejection of an earlier attempt
+        (ctx.out / REJECTED_CALIBRATION).unlink(missing_ok=True)
     rows_out, report = [], {}
     optional = [m for m in ctx.cfg["evaluate"].get("optional_test", []) if ctx.release.has_manifest(m)]
     for role, names in (("val", [val_name]), ("test", list(ctx.cfg["evaluate"]["test"]) + optional)):
@@ -433,7 +437,15 @@ def cache_probabilities(ctx: WeatherContext) -> Path:
 
 def require_valid_calibration(ctx: WeatherContext, calib: dict) -> None:
     """Caches, releases and handoffs only from a calibration of the current method with every label fitted
-    (a smoke fixture may lack a label; smoke artifacts are never uploaded)."""
+    (a smoke fixture may lack a label; smoke artifacts are never uploaded).  The LATEST calibration of this output
+    folder must not have been rejected: an older artifact/ left in the folder is refused, never reused."""
+    rejected = ctx.out / REJECTED_CALIBRATION
+    if rejected.exists():
+        raise CalibrationError(
+            f"the latest weather calibration in {ctx.out} was REJECTED (diagnostics: {rejected}); the artifact/ in "
+            "this folder is from an earlier run and must not be cached, released, uploaded or handed off. Re-run "
+            "training + calibration successfully in a new, clean output folder (pilot: run_pilot.sh --name <new>; "
+            "full run: run_real.sh --new-run).")
     if calib.get("method") != CALIBRATION_METHOD:
         raise CalibrationError(f"weather_calibration.json uses {calib.get('method')!r}, not {CALIBRATION_METHOD!r}: "
                                "re-run train_weather.py with the current code (old artifacts are not reused)")

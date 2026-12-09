@@ -107,9 +107,18 @@ python -c "import json,sys; c=json.load(open(sys.argv[1])); print(c['method'], '
   work/weather-pilot-<name>/artifact/weather_calibration.json
 ```
 
-Every label must be `fitted`, and `|a|` and `|b|` must stay within `max_abs_coefficient`. If the train step stops
-with `weather calibration rejected`, read `weather_calibration.rejected.json` in the run folder. No artifact
-was frozen.
+Every label must be `fitted`, and `|a|` and `|b|` must stay within `max_abs_coefficient`.
+
+If the train step stops with `weather calibration rejected`, no new artifact was frozen. The diagnostics are
+written next to the run's output, outside `artifact/`:
+
+* pilot: `work/weather-pilot-<name>/weather_calibration.rejected.json`;
+* full run: `out/<lock-id>/weather_calibration.rejected.json`.
+
+While that file exists, cache, release, upload and handoff refuse the folder. This includes an older
+`artifact/` left there by an earlier run; it is kept, not deleted, and never reused. Fix the cause, then
+calibrate successfully in a new, clean output folder (`--name <new>` for a pilot, `--new-run` for the full
+run). Only a successful calibration removes the file.
 
 ## 6. Troubleshooting
 
@@ -124,7 +133,8 @@ was frozen.
 | `encoder changed after calibration/freezing` | re-run the train step; never edit the artifact by hand. |
 | out of memory in the pilot | lower the batch: `--new-run --set train.batch_size=8`; record the working value in `configs/gpu-profiles/rtx-4090.yaml` |
 | `PILOT FAILED` (report step) | read the `[FAIL]` lines of `pilot_report.json`; fix, then `--new-run` |
-| `weather calibration rejected for [...]` | read `weather_calibration.rejected.json` in the run folder; fix, then a new `--name` pilot |
+| `weather calibration rejected for [...]` | read `work/weather-pilot-<name>/weather_calibration.rejected.json` (pilot) or `out/<lock-id>/weather_calibration.rejected.json` (full run), outside `artifact/`; nothing new was frozen; fix, then a new `--name` pilot / `--new-run` |
+| `the latest weather calibration in ... was REJECTED` | expected: the `artifact/` in that folder predates the rejected calibration; never cache / upload / hand it off. Calibrate successfully in a new, clean output folder |
 | `pilot artifacts must not ...` | expected: pilots are local only; train the final config with `run_real.sh` |
 
 ## 7. Cleanup (safe order)

@@ -183,8 +183,12 @@ p = clip(sigmoid(a * (logit - mean) / std + b), probability_epsilon, 1 - probabi
   `threshold_diagnostics`.
 * The run **stops before freezing anything** if a label has no known positive or negative, fewer than
   `min_known_rows` rows, near-zero logit variance, a non-finite fit, `|a|` or `|b|` above `max_abs_coefficient`,
-  or every probability clipped to one endpoint. The diagnostics are then written to
-  `weather_calibration.rejected.json` next to the run, outside `artifact/`. There is no silent fallback.
+  or every probability clipped to one endpoint. The diagnostics are then written next to the run's output,
+  outside `artifact/`: `work/weather-pilot-<name>/weather_calibration.rejected.json` for a pilot and
+  `out/<lock-id>/weather_calibration.rejected.json` for the full run. There is no silent fallback.
+* While that file exists, cache, release, upload and handoff refuse the folder, including an older `artifact/`
+  left there by an earlier run. That artifact is not deleted, only refused. Only a calibration that succeeds
+  removes the file, so re-run in a new, clean output folder.
   Only the offline smoke fixture may keep an unfitted label; it is recorded as `applied: raw_sigmoid`, and smoke
   artifacts are never uploaded.
 * Thresholds are still max-F1 on validation. The candidates are the midpoints between distinct calibrated
@@ -277,7 +281,8 @@ built) is the realistic check.
 | `ResumeMismatchError` in a pilot | a hyper-parameter changed: `--new-run` |
 | `validation has NO positive sample for [...]` | pilot too small for that label: raise `max_samples_per_manifest`, `--new-run`; in a full run report it to Member 1 |
 | `PILOT FAILED` (report step) | read the `[FAIL]` lines / `pilot_report.json`, fix, then `--new-run` |
-| `weather calibration rejected for [...]` | read `weather_calibration.rejected.json` (section 6.4): a label lacks validation positives/negatives, or the fit hit a safeguard; fix and start a new named run |
+| `weather calibration rejected for [...]` | read `<output>/weather_calibration.rejected.json` (section 6.4; outside `artifact/`): a label lacks validation positives/negatives, or the fit hit a safeguard; fix and start a new named run |
+| `the latest weather calibration in ... was REJECTED` | the `artifact/` there predates the rejected calibration: never use it; calibrate successfully in a new, clean output folder |
 | `weather_calibration.json uses 'per_label_platt_on_logits'` | an artifact from before calibration-v1: re-run training, never reuse it |
 
 Cleanup: only after `SUCCESS` and the remote validation above, delete `out/<lock-id>/checkpoints/resume.pt`.
