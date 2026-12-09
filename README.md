@@ -22,6 +22,7 @@ WeatherNet never selects a teacher.
    pools, depth fog of `clear_fog_student_source`, rain+fog `[0,1,1,0]`, snow+fog `[0,0,1,1]`.
 3. **Selection + calibration.** Checkpoint by validation mAP; per-label Platt calibration and max-F1
    thresholds **on `weather_multilabel_val` only**. Test manifests are rejected for training and calibration.
+   Calibration method `platt_per_label_normalized_v2` (Method Correction #1, section 6.4).
 4. **Report.** `weather_validation_report.json`: per-label precision / recall / F1 / AUROC / AP, ECE and Brier,
    single-condition confusion matrix, exact-match and subset accuracy on mixed rain+fog / snow+fog rows;
    `weather_metrics.csv` per evaluation manifest.
@@ -132,6 +133,7 @@ hyper-parameters. **A pilot is not a result and is never handed off to Module 4.
   | `epoch_metrics.jsonl` | one nested record per epoch |
   | `pilot_report.json` | technical pass / fail (6.3) |
   | `artifact/weather_validation_report.json` | calibrated report on `weather_multilabel_val` only |
+  | `artifact/weather_calibration.json` | per-label Platt mapping + diagnostics (6.4) |
   | `artifact/release.json` | `is_pilot: true` |
 
 * **Local only.** `upload_artifacts.py` stops with `pilot artifacts must not be uploaded`, and
@@ -152,6 +154,7 @@ The pilot passes technically (`pilot_report.json` `passed: true`, report step ex
 * the train loss is finite and does not increase;
 * every epoch has its metric record;
 * the pilot is marked local only;
+* the calibration is valid (`calibration_valid`, section 6.4);
 * each of the four labels has validation positives. If one has none, raise `max_samples_per_manifest` and start
   a new pilot (`--new-run`).
 
@@ -163,6 +166,45 @@ protocol. Then:
 2. Commit and push that config **before** the full training; the handoff records the commit.
 3. Run section 7, then check output, cache coverage and the remote handoff (section 8) before sending it to
    Module 4.
+
+### 6.4 Calibration diagnostics (calibration-v1)
+
+After training, each label gets its own Platt mapping, fitted on `weather_multilabel_val` only:
+
+```text
+p = clip(sigmoid(a * (logit - mean) / std + b), probability_epsilon, 1 - probability_epsilon)
+```
+
+* `a` and `b` minimise the **mean** BCE-with-logits plus `l2/2 * (a² + b²)`, with a damped Newton optimiser in
+  float64. The parameters are in `calibration:` of `configs/weather-v4.yaml`; the pilot inherits them.
+* `weather_calibration.json` records, per label, `a`, `b`, `mean`, `std`, `n` / `n_pos` / `n_neg`, `status`,
+  `iterations`, `objective_init` / `objective_final`, `nll_raw` / `nll_calibrated`, `n_finite` and
+  `clipped_low` / `clipped_high`. It also records the parameters, `valid`, `invalid_labels`, the thresholds and
+  `threshold_diagnostics`.
+* The run **stops before freezing anything** if a label has no known positive or negative, fewer than
+  `min_known_rows` rows, near-zero logit variance, a non-finite fit, `|a|` or `|b|` above `max_abs_coefficient`,
+  or every probability clipped to one endpoint. The diagnostics are then written to
+  `weather_calibration.rejected.json` next to the run, outside `artifact/`. There is no silent fallback.
+  Only the offline smoke fixture may keep an unfitted label; it is recorded as `applied: raw_sigmoid`, and smoke
+  artifacts are never uploaded.
+* Thresholds are still max-F1 on validation. The candidates are the midpoints between distinct calibrated
+  validation scores plus the lowest score, not a fixed grid. A threshold at an extreme candidate is kept and
+  flagged with `extreme: true`.
+* Caches, `release.json` and the handoff refuse a calibration that is invalid or of an older method.
+
+Verify a new calibration with a new named pilot. Never resume or overwrite an older pilot:
+
+```bash
+./scripts/run_pilot.sh --input-lock configs/input.local.yaml --profile rtx-4090 \
+  --name calibration-v1-512-e10 --set max_samples_per_manifest=512 --set train.epochs=10
+cat work/weather-pilot-calibration-v1-512-e10/pilot_report.json
+cat work/weather-pilot-calibration-v1-512-e10/artifact/weather_calibration.json
+```
+
+Calibration validity is the main acceptance criterion; a small mAP / macro-F1 change against the previous pilot
+is not by itself a reason to reject it. To try other calibration values, use
+`--set calibration.l2=...` in another named pilot, then commit the chosen values to `weather-v4.yaml` before
+the full run.
 
 ## 7. Real run, checkpoint / resume, upload
 
@@ -235,6 +277,8 @@ built) is the realistic check.
 | `ResumeMismatchError` in a pilot | a hyper-parameter changed: `--new-run` |
 | `validation has NO positive sample for [...]` | pilot too small for that label: raise `max_samples_per_manifest`, `--new-run`; in a full run report it to Member 1 |
 | `PILOT FAILED` (report step) | read the `[FAIL]` lines / `pilot_report.json`, fix, then `--new-run` |
+| `weather calibration rejected for [...]` | read `weather_calibration.rejected.json` (section 6.4): a label lacks validation positives/negatives, or the fit hit a safeguard; fix and start a new named run |
+| `weather_calibration.json uses 'per_label_platt_on_logits'` | an artifact from before calibration-v1: re-run training, never reuse it |
 
 Cleanup: only after `SUCCESS` and the remote validation above, delete `out/<lock-id>/checkpoints/resume.pt`.
 Keep `artifact/` until Member 4 confirms the handoff. Never delete anything on the Hub. Pilot folders

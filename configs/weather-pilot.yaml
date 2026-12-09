@@ -30,6 +30,9 @@ pilot_train:
   batch_size: 16
   workers: 2
 
+# calibration: inherited unchanged from weather-v4.yaml (the pilot must exercise the final method; a calibration
+# change is tried as `--set calibration.X=...` in a NEW named pilot, then committed to weather-v4.yaml).
+
 # The pilot tunes on train/validation only: no test / OOD / ACDC manifest is read.
 evaluate:
   test: []

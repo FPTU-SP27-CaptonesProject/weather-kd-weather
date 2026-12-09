@@ -97,6 +97,20 @@ tail -n 100 -f /workspace/weather-kd-weather/runs/<run-id>/train.log
 These validation numbers use a fixed 0.5 threshold and uncalibrated probabilities, for monitoring only; the
 calibrated report is written once, after training.
 
+### Calibration check (calibration-v1)
+
+After the train step, check the calibration diagnostics of the pilot (README section 6.4):
+
+```bash
+python -c "import json,sys; c=json.load(open(sys.argv[1])); print(c['method'], 'valid=', c['valid'], c['invalid_labels']); \
+[print(k, v['status'], v['a'], v['b'], v['clipped_low'], v['clipped_high']) for k, v in c['platt'].items()]" \
+  work/weather-pilot-<name>/artifact/weather_calibration.json
+```
+
+Every label must be `fitted`, and `|a|` and `|b|` must stay within `max_abs_coefficient`. If the train step stops
+with `weather calibration rejected`, read `weather_calibration.rejected.json` in the run folder. No artifact
+was frozen.
+
 ## 6. Troubleshooting
 
 | Symptom | Fix |
@@ -110,6 +124,7 @@ calibrated report is written once, after training.
 | `encoder changed after calibration/freezing` | re-run the train step; never edit the artifact by hand. |
 | out of memory in the pilot | lower the batch: `--new-run --set train.batch_size=8`; record the working value in `configs/gpu-profiles/rtx-4090.yaml` |
 | `PILOT FAILED` (report step) | read the `[FAIL]` lines of `pilot_report.json`; fix, then `--new-run` |
+| `weather calibration rejected for [...]` | read `weather_calibration.rejected.json` in the run folder; fix, then a new `--name` pilot |
 | `pilot artifacts must not ...` | expected: pilots are local only; train the final config with `run_real.sh` |
 
 ## 7. Cleanup (safe order)

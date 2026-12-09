@@ -29,7 +29,8 @@ from wkd_data.release import build_release, write_release
 from wkd_data.resume import fingerprint, load_resume, rng_state, save_atomic, set_rng_state
 from wkd_data.utils import read_json, sha256_file, write_json
 
-from .calib import apply_calibration, calibrate, choose_thresholds, epoch_monitor, weather_validation_report
+from .calib import (CALIBRATION_METHOD, CalibrationError, apply_calibration, calibrate, calibration_params,
+                    choose_thresholds, epoch_monitor, invalid_labels, weather_validation_report)
 from .data import WeatherDataset, targets_and_mask
 from .model import build_encoder, load_encoder, masked_bce, save_encoder
 
@@ -339,12 +340,33 @@ def calibrate_and_evaluate(ctx: WeatherContext, ckpt: Path) -> dict:
     val_rows = ctx.rows(val_name)
     z = ctx.logits(model, val_rows)
     t, m = targets_and_mask(val_rows)
-    cal = calibrate(z, t, m, ctx.labels)
-    probs = apply_calibration(z, cal, ctx.labels)
-    thr = choose_thresholds(probs, t, m, ctx.labels)
-    calib = {"method": "per_label_platt_on_logits", "fitted_on": val_name, "labels": ctx.labels,
-             "platt": cal, "thresholds": thr, "threshold_rule": "max F1 on validation known labels",
-             "pilot": ctx.pilot}
+    params = calibration_params(ctx.cfg)
+    cal = calibrate(z, t, m, ctx.labels, params)
+    bad = invalid_labels(cal)
+    base = {"method": CALIBRATION_METHOD, "schema_version": 2, "fitted_on": val_name, "labels": ctx.labels,
+            "mapping": "p = clip(sigmoid(a * (logit - mean) / std + b), probability_epsilon, 1 - probability_epsilon)",
+            "params": params, "platt": cal, "valid": not bad, "invalid_labels": bad, "pilot": ctx.pilot,
+            "smoke": ctx.smoke}
+    if bad and not ctx.smoke:
+        # stop BEFORE any usable artifact exists; the diagnostics stay next to the run (never in artifact/)
+        ctx.out.mkdir(parents=True, exist_ok=True)
+        write_json(ctx.out / "weather_calibration.rejected.json", base)
+        raise CalibrationError(
+            f"weather calibration rejected for {sorted(bad)}: {bad}. Diagnostics: "
+            f"{ctx.out / 'weather_calibration.rejected.json'}. Nothing was frozen or released. Fix the validation "
+            "data (every label needs known positives and negatives) or the calibration parameters, then start a "
+            "NEW run (pilot: run_pilot.sh --name <new>).")
+    (ctx.out / "weather_calibration.rejected.json").unlink(missing_ok=True)   # stale diagnostics of an earlier try
+    if bad:      # smoke fixture only (never uploaded): unfitted labels get the raw sigmoid, recorded explicitly
+        for name in bad:
+            cal[name]["applied"] = "raw_sigmoid (smoke only; refused for any other artifact)"
+    eps = params["probability_epsilon"]
+    probs = apply_calibration(z, cal, ctx.labels, eps, allow_unfitted=ctx.smoke)
+    thr_details: dict = {}
+    thr = choose_thresholds(probs, t, m, ctx.labels, thr_details)
+    calib = {**base, "thresholds": thr, "threshold_diagnostics": thr_details,
+             "threshold_rule": "max F1 on validation known labels; candidates = midpoints of the distinct calibrated "
+                               "validation scores + the lowest score (ties -> lowest threshold)"}
     ctx.artifact.mkdir(parents=True, exist_ok=True)
     # freeze: the artifact checkpoint is written once and its hash recorded
     enc_path = ctx.artifact / "weather_encoder.pt"
@@ -359,7 +381,7 @@ def calibrate_and_evaluate(ctx: WeatherContext, ckpt: Path) -> dict:
             if not rows:
                 continue
             zz = z if name == val_name else ctx.logits(model, rows)
-            p = apply_calibration(zz, cal, ctx.labels)
+            p = apply_calibration(zz, cal, ctx.labels, eps, allow_unfitted=ctx.smoke)
             tt, mm = targets_and_mask(rows)
             met = weather_validation_report(p, tt, mm, ctx.labels, thr, [r["weather_protocol"] for r in rows])
             report[name] = {"role": role, **met}
@@ -386,6 +408,7 @@ def calibrate_and_evaluate(ctx: WeatherContext, ckpt: Path) -> dict:
 def cache_probabilities(ctx: WeatherContext) -> Path:
     enc_path = ctx.artifact / "weather_encoder.pt"
     calib = read_json(ctx.artifact / "weather_calibration.json")
+    require_valid_calibration(ctx, calib)
     if sha256_file(enc_path) != calib["encoder_sha256"]:
         raise RuntimeError("weather encoder changed after calibration/freezing")
     model, _ = load_encoder(enc_path)
@@ -396,7 +419,8 @@ def cache_probabilities(ctx: WeatherContext) -> Path:
     for name in ctx.cfg["cache"]["manifests"]:
         rows = ctx.rows(name)
         z = ctx.logits(model, rows)
-        p = apply_calibration(z, calib["platt"], ctx.labels)
+        p = apply_calibration(z, calib["platt"], ctx.labels, calib["params"]["probability_epsilon"],
+                              allow_unfitted=ctx.smoke)
         save_weather_cache(root / f"{name}.npz", [r["sample_id"] for r in rows], p, z, ctx.labels)
         index[name] = {"n_images": len(rows), "manifest_sha256": ctx.release.manifest_sha256(name),
                        "limited_to": ctx.limit}
@@ -407,6 +431,16 @@ def cache_probabilities(ctx: WeatherContext) -> Path:
     return root
 
 
+def require_valid_calibration(ctx: WeatherContext, calib: dict) -> None:
+    """Caches, releases and handoffs only from a calibration of the current method with every label fitted
+    (a smoke fixture may lack a label; smoke artifacts are never uploaded)."""
+    if calib.get("method") != CALIBRATION_METHOD:
+        raise CalibrationError(f"weather_calibration.json uses {calib.get('method')!r}, not {CALIBRATION_METHOD!r}: "
+                               "re-run train_weather.py with the current code (old artifacts are not reused)")
+    if not calib.get("valid") and not ctx.smoke:
+        raise CalibrationError(f"weather_calibration.json is not valid: {calib.get('invalid_labels')}")
+
+
 def check_probability_coverage(ctx: WeatherContext) -> dict:
     """Every cached manifest holds exactly its rows (same order), 4 probabilities each, from the frozen encoder."""
     from wkd_data.caches import load_weather_cache
@@ -414,6 +448,7 @@ def check_probability_coverage(ctx: WeatherContext) -> dict:
     root = ctx.artifact / "weather_probabilities" / ctx.release.manifest_version
     index = read_json(root / "index.json")
     calib = read_json(ctx.artifact / "weather_calibration.json")
+    require_valid_calibration(ctx, calib)
     if index.get("encoder_sha256") != calib["encoder_sha256"]:
         raise RuntimeError("probability caches were written by another encoder")
     out = {}
@@ -501,6 +536,8 @@ def pilot_report(ctx: WeatherContext) -> dict:
     val = records[-1]["val"]["per_label"] if records else {}
     no_pos = [lab for lab in ctx.labels if not (val.get(lab) or {}).get("n_pos")]
     rel = ctx.artifact / "release.json"
+    cal_path = ctx.artifact / "weather_calibration.json"
+    cal = read_json(cal_path) if cal_path.exists() else {}
     checks = {
         "images_decoded_and_trained": bool(records),
         "epoch_metrics_every_epoch": [r["epoch"] for r in records] == list(range(epochs)),
@@ -508,14 +545,16 @@ def pilot_report(ctx: WeatherContext) -> dict:
         "loss_not_increasing": finite and losses[-1] <= losses[0],
         "every_label_has_val_positives": bool(records) and not no_pos,
         "marked_local_only": rel.exists() and bool(read_json(rel).get("is_pilot")),
+        "calibration_valid": cal.get("method") == CALIBRATION_METHOD and cal.get("valid") is True,
     }
     rep = {"pilot": True, "passed": all(checks.values()), "checks": checks, "val_labels_without_positives": no_pos,
+           "calibration_invalid_labels": cal.get("invalid_labels") if cal else "weather_calibration.json missing",
            "epochs": epochs, "best_epoch": records[-1]["best_epoch"] if records else None,
            "n_train": records[-1]["train"]["n_images"] if records else 0,
            "n_val": records[-1]["val"]["n_images"] if records else 0,
            "max_samples_per_manifest": ctx.limit, "pilot_selection": ctx.selection,
            "files": [EPOCH_JSONL, EPOCH_CSV, "train_history.json", "artifact/weather_validation_report.json",
-                     "artifact/release.json"],
+                     "artifact/release.json", "artifact/weather_calibration.json"],
            "rule": "tune only on train/validation; final results come from the full run + fixed evaluation protocol"}
     write_json(ctx.out / "pilot_report.json", rep)
     return rep

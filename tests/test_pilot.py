@@ -180,6 +180,8 @@ def test_pilot_artifact_is_marked_and_refused_for_upload_and_handoff(mirror, tmp
     report = pilot_report(ctx)
     assert report["checks"]["epoch_metrics_every_epoch"] and report["checks"]["loss_finite"]
     assert report["checks"]["marked_local_only"]
+    assert report["checks"]["calibration_valid"] is False                # fixture validation has no snow
+    assert "snow" in report["calibration_invalid_labels"]
     with pytest.raises(PilotArtifactError, match="pilot artifacts must not be uploaded"):
         write_weather_release(ctx)
     with pytest.raises(PilotArtifactError, match="pilot artifacts must not produce a handoff"):

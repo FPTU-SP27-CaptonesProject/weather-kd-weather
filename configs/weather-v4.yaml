@@ -41,6 +41,22 @@ train:
   amp: true
   max_pos_weight: 20.0
 
+# Post-training probability calibration (Method Correction #1 / calibration-v1), fitted on manifests.val ONLY.
+# Per label: p = clip(sigmoid(a * (logit - mean) / std + b), eps_p, 1 - eps_p); a, b minimise the MEAN
+# BCEWithLogits + l2/2 * (a^2 + b^2) (damped Newton, float64).  Any label that is degenerate (no positive /
+# negative, < min_known_rows, ~zero std) or whose fit is non-finite, above max_abs_coefficient or all clipped to one
+# endpoint stops the run before anything is frozen (weather_calibration.rejected.json).  Part of the config
+# fingerprint.  Pilot values, not a research claim: tune on train/validation pilots only, then commit them here.
+calibration:
+  method: platt_per_label_normalized_v2
+  l2: 0.01
+  max_iter: 100
+  tolerance: 1.0e-8
+  logit_std_epsilon: 1.0e-6
+  probability_epsilon: 1.0e-6
+  max_abs_coefficient: 50.0
+  min_known_rows: 10
+
 evaluate:                            # undefined_weather_ood_test is never used here (no trusted weather label)
   test: [bdd_test, bdd_real_fog_test, synthetic_rain_fog_test, synthetic_snow_fog_test]
   optional_test: [acdc_fog_test]     # evaluated only when the data release ships it
