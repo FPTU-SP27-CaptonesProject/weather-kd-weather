@@ -1,6 +1,6 @@
 # Input lock of Module 3.  Copy to configs/input.local.yaml (git-ignored) or pass the handoff directly:
 #   ./scripts/run_real.sh --input-lock /workspace/handoffs/handoff-data-v4.yaml
 handoffs:
-  data: /workspace/handoffs/handoff-data-v4.yaml          # the SAME file Member 2 received; no teacher input
+  data: ../handoffs/handoff-data-v4.yaml          # the SAME file Member 2 received; no teacher input
 set:
   output.repo_id: "<HF_ORG>/weather-kd-weather-encoder"   # model repo you can WRITE
