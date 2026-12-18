@@ -21,9 +21,7 @@ from torch.utils.data import DataLoader
 
 from wkd_data.caches import save_weather_cache
 from wkd_data.config import config_sha256
-from wkd_data.constants import CLASS_MAP_VERSION, POOL_BRANCH, PROTOCOL_VERSION
-
-TEACHER_POOLS = [p for p, b in POOL_BRANCH.items() if b == "teacher"]
+from wkd_data.constants import profile as data_profile
 from wkd_data.reader import DataRelease
 from wkd_data.release import build_release, write_release
 from wkd_data.resume import fingerprint, load_resume, rng_state, save_atomic, set_rng_state
@@ -35,8 +33,8 @@ from .data import WeatherDataset, targets_and_mask
 from .model import build_encoder, load_encoder, masked_bce, save_encoder
 
 LOG = logging.getLogger("wkd.weather")
-TEST_PREFIXES = ("bdd_test", "bdd_real_fog_test", "acdc", "synthetic_", "undefined_weather")
-OOD_MANIFEST = "undefined_weather_ood_test"
+TEST_PREFIXES = ("bdd_test", "bdd_real_fog_test", "acdc", "synthetic_", "undefined_weather", "test_")  # v4 + v6
+OOD_MANIFESTS = ("undefined_weather_ood_test", "test_bdd_undefined")   # v4, v6: no trusted weather label
 REJECTED_CALIBRATION = "weather_calibration.rejected.json"     # in ctx.out, next to artifact/ (never inside it)
 
 
@@ -97,8 +95,8 @@ def check_no_undefined(manifests: dict[str, list[dict]]) -> None:
 
 def validate_weather_config(cfg: dict) -> None:
     names = [cfg["manifests"]["train"], cfg["manifests"]["val"], *cfg["evaluate"]["test"]]
-    if any(OOD_MANIFEST in n for n in names):
-        raise PolicyError(f"{OOD_MANIFEST} must not be used for training, calibration or normal weather metrics")
+    if any(o in n for o in OOD_MANIFESTS for n in names):
+        raise PolicyError(f"{OOD_MANIFESTS} must not be used for training, calibration or normal weather metrics")
     for name in (cfg["manifests"]["train"], cfg["manifests"]["val"]):
         if name.startswith(TEST_PREFIXES):
             raise PolicyError(f"{name} is a test protocol; it cannot be used for training or calibration")
@@ -116,7 +114,9 @@ class WeatherContext:
         self.smoke = bool(cfg.get("smoke", False))
         validate_weather_config(cfg)
         self.release = DataRelease.from_config(cfg)
-        self.release.check_compat(CLASS_MAP_VERSION, allow_fixture=self.smoke)
+        self.profile = cfg["data"].get("profile", "v4")          # v4 (data-v4) or v6 (data-v6)
+        self.protocol = data_profile(self.profile)["protocol"]
+        self.release.check_profile(self.profile, allow_fixture=self.smoke)
         self.strict = bool(cfg.get("policy", {}).get("strict_source_isolation", True))
         self.labels = self.release.weather_labels
         self.out = Path(cfg["output"]["path"])
@@ -135,7 +135,7 @@ class WeatherContext:
         manifests = {n: self.rows(n) for n in names}
         check_no_undefined(manifests)
         if self.strict:
-            teacher_ids = set().union(*[self.release.partition_source_ids(p) for p in TEACHER_POOLS])
+            teacher_ids = set().union(*[self.release.partition_source_ids(p) for p in self.release.teacher_partitions])
             check_source_isolation(teacher_ids, manifests)
 
     def loader(self, rows: list[dict], train: bool) -> DataLoader:
@@ -504,8 +504,8 @@ def write_weather_release(ctx: WeatherContext) -> dict:
     rel = build_release(
         "weather_encoder", ctx.cfg["artifact"]["version"], [ctx.release.as_input_artifact()],
         config_sha256(ctx.cfg), int(ctx.cfg["seed"]), source_dir=Path(__file__).parent,
-        class_map_version=CLASS_MAP_VERSION,
-        extra={"protocol": PROTOCOL_VERSION, "strict_source_isolation": ctx.strict, "model_name": "WeatherNet",
+        class_map_version=ctx.release.class_map["version"],
+        extra={"protocol": ctx.protocol, "strict_source_isolation": ctx.strict, "model_name": "WeatherNet",
                "loss": "BCEWithLogits", "frozen": True,
                "artifact_path": ctx.cfg["artifact"]["path_in_repo"], "encoder_sha256": calib["encoder_sha256"],
                "backbone": ctx.mcfg["backbone"], "weather_labels": ctx.labels,
@@ -526,8 +526,8 @@ def write_pilot_release(ctx: WeatherContext) -> dict:
     rel = build_release(
         "weather_encoder", f"{ctx.cfg['artifact']['version']}-pilot", [ctx.release.as_input_artifact()],
         config_sha256(ctx.cfg), int(ctx.cfg["seed"]), source_dir=Path(__file__).parent,
-        class_map_version=CLASS_MAP_VERSION,
-        extra={"protocol": PROTOCOL_VERSION, "model_name": "WeatherNet", "loss": "BCEWithLogits", "frozen": False,
+        class_map_version=ctx.release.class_map["version"],
+        extra={"protocol": ctx.protocol, "model_name": "WeatherNet", "loss": "BCEWithLogits", "frozen": False,
                "encoder_sha256": calib["encoder_sha256"], "backbone": ctx.mcfg["backbone"],
                "weather_labels": ctx.labels, "is_smoke": ctx.smoke, "is_pilot": True,
                "max_samples_per_manifest": ctx.limit, "pilot_selection": ctx.selection,
