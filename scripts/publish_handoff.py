@@ -9,7 +9,7 @@ upload_artifacts.py and a clean git checkout.
 import sys
 from pathlib import Path
 
-from wkd_data.handoff import HANDOFF_NAME, HandoffError, publish_handoff
+from wkd_data.handoff import handoff_name, HandoffError, publish_handoff
 from wkd_data.utils import read_json, sha256_file
 from wkd_weather.cli import parse
 from wkd_weather.pipeline import PilotArtifactError, WeatherContext, check_probability_coverage, refuse_pilot
@@ -41,7 +41,7 @@ def main() -> int:
         print(f"no upload receipt at {receipt}: run upload_artifacts.py first")
         return 2
     mv = ctx.release.manifest_version
-    out = Path(cfg["_args"].get("out") or ctx.out / HANDOFF_NAME.format(kind="weather"))
+    out = Path(cfg["_args"].get("out") or ctx.out / handoff_name("weather", cfg["data"].get("profile", "v4")))
     try:
         h = publish_handoff(
             "weather", ctx.artifact, read_json(receipt), cfg,
