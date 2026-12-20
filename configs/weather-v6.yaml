@@ -1,0 +1,69 @@
+# Module 3 — WeatherNet v6 (protocol weather-kd-protocol-v6). Outputs 4 independent probabilities
+# [p_benign, p_rain, p_fog, p_snow] (BCEWithLogits), trained on the student distribution of data-v6.
+# Same model, training and calibration as weather-v4; only the data release changes.
+seed: 2027
+
+data:
+  repo_id: doancuavahk/weather-kd-bdd100k-acdc-processed   # PROCESSED repo
+  revision: "<data-v6-commit-sha>"       # commit of tag data-v6
+  release_path: releases/data-v6
+  profile: v6
+  local_dir: null
+
+output:
+  path: work/weather-v6
+  repo_id: <HF_ORG>/weather-kd-weather-encoder     # Hugging Face MODEL repo
+
+artifact:
+  version: v6
+  path_in_repo: weather-v6
+  tag: weather-v6
+
+policy:
+  strict_source_isolation: true      # refuse any teacher-branch source in WeatherNet / student manifests
+
+manifests:
+  train: weather_multilabel_train    # = student_train: real benign / rain / fog / snow + box-aware synthetic fog (no mixed weather)
+  val: weather_multilabel_val        # calibration + thresholds + checkpoint selection
+
+model:
+  backbone: mobilenet_v3_small       # independent of the detector family
+  pretrained: true                   # torchvision ImageNet weights
+  dropout: 0.2
+  image_hw: [224, 384]               # keeps the 16:9 scene layout
+
+train:
+  device: auto
+  epochs: 20
+  batch_size: 64
+  workers: 8
+  lr: 0.001
+  weight_decay: 0.0001
+  warmup_iters: 300
+  amp: true
+  max_pos_weight: 20.0
+
+# Post-training probability calibration (Method Correction #1 / calibration-v1), fitted on manifests.val ONLY.
+# Per label: p = clip(sigmoid(a * (logit - mean) / std + b), eps_p, 1 - eps_p); a, b minimise the MEAN
+# BCEWithLogits + l2/2 * (a^2 + b^2) (damped Newton, float64).  Any label that is degenerate (no positive /
+# negative, < min_known_rows, ~zero std) or whose fit is non-finite, above max_abs_coefficient or all clipped to one
+# endpoint stops the run before anything is frozen (weather_calibration.rejected.json).  Part of the config
+# fingerprint.  Pilot values, not a research claim: tune on train/validation pilots only, then commit them here.
+calibration:
+  method: platt_per_label_normalized_v2
+  l2: 0.01
+  max_iter: 100
+  tolerance: 1.0e-8
+  logit_std_epsilon: 1.0e-6
+  probability_epsilon: 1.0e-6
+  max_abs_coefficient: 50.0
+  min_known_rows: 10
+
+evaluate:                            # test_bdd_undefined is never used here (no trusted weather label)
+  test: [test_benign, test_rain, test_snow, test_fog, test_acdc_fog, test_acdc_night, test_acdc_rain, test_acdc_snow,
+         test_compound_weather_real]   # compound = real rain+fog / rain+snow (90 imgs, reference only)
+  optional_test: []
+
+cache:                               # every manifest the gate needs (training + held-out gate analysis)
+  manifests: [student_train, student_val, test_benign, test_rain, test_snow, test_fog, test_acdc_fog,
+              test_acdc_night, test_acdc_rain, test_acdc_snow, test_compound_weather_real]

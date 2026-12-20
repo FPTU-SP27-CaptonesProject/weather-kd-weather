@@ -9,6 +9,15 @@ Module 1 data-v4 ──handoff-data-v4.yaml──> [Module 3 WeatherNet] ──h
                  └────────────────────────> Module 2 teachers (runs in parallel, independent of you)
 ```
 
+## 0. data-v6 (protocol v6)
+
+`configs/weather-v6.yaml` trains the same WeatherNet (same model, training and calibration as v4) on
+`releases/data-v6` (`data.profile: v6`). The release is checked with `DataRelease.check_profile`, strict source
+isolation reads the teacher partitions from the release (`DataRelease.teacher_partitions`), and
+`test_bdd_undefined` is refused like `undefined_weather_ood_test`. data-v6 has no synthetic mixed weather; the only
+two-condition rows are the 90 real images of `test_compound_weather_real` (rain+fog / rain+snow, reference only).
+Smoke tests still run on the v4 fixture.
+
 ## 1. Purpose and scope
 
 Trains the frozen WeatherNet that feeds the adaptive gate of Module 4. It outputs four independent sigmoid
