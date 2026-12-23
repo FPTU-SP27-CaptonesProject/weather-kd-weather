@@ -70,6 +70,9 @@ After `run_smoke.sh`, run a pilot on the real data-v4 (README section 6.2–6.3)
 
 ```bash
 ./scripts/run_pilot.sh --input-lock /workspace/handoffs/handoff-data-v4.yaml --profile rtx-4090
+# data-v6 (README section 0): pilot -> work/weather-pilot-v6[-<name>]/, full run -> handoff-weather-v6.yaml
+WKD_PILOT_CONFIG=configs/weather-pilot-v6.yaml ./scripts/run_pilot.sh --input-lock configs/input.local.yaml --profile rtx-4090 --name <name>
+WKD_CONFIG=configs/weather-v6.yaml ./scripts/run_real.sh --input-lock configs/input.local.yaml --profile rtx-4090
 ```
 
 It checks that:

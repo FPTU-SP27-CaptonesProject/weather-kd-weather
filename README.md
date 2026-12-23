@@ -18,6 +18,25 @@ isolation reads the teacher partitions from the release (`DataRelease.teacher_pa
 two-condition rows are the 90 real images of `test_compound_weather_real` (rain+fog / rain+snow, reference only).
 Smoke tests still run on the v4 fixture.
 
+```bash
+# the data handoff: take releases/data-v6/handoff-data-v6.yaml from the LATEST commit of the processed repo (main);
+# it must say `revision: bc455ef5...` (tag data-v6.1). The copy inside commit bc455ef5 itself is the older handoff
+# of the superseded data-v6 (a10941cf): a file cannot name the commit that contains it.
+# configs/input.local.yaml: handoffs.data -> that file, output.repo_id -> the weather-encoder model repo
+
+# pilot on data-v6 (local only) -> work/weather-pilot-v6[-<name>]/
+WKD_PILOT_CONFIG=configs/weather-pilot-v6.yaml ./scripts/run_pilot.sh --input-lock configs/input.local.yaml \
+  --profile rtx-4090 --name calibration-v1-512-e10 --set max_samples_per_manifest=512 --set train.epochs=10
+
+# full run on data-v6 -> handoff-weather-v6.yaml (the handoff is named after data.profile of the config)
+WKD_CONFIG=configs/weather-v6.yaml ./scripts/run_real.sh --input-lock configs/input.local.yaml --profile rtx-4090
+```
+
+The config is part of the recorded command, so the resume command printed by `./scripts/status.sh` keeps
+`WKD_CONFIG` / `WKD_PILOT_CONFIG`. Pilots of data-v4 (`work/weather-pilot*`) and data-v6
+(`work/weather-pilot-v6*`) never share a folder. On Vast.ai keep at least 40 GB free for data-v6:
+`images.zip` is 15 GB and its extraction is about the same size.
+
 ## 1. Purpose and scope
 
 Trains the frozen WeatherNet that feeds the adaptive gate of Module 4. It outputs four independent sigmoid

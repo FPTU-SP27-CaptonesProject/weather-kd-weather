@@ -13,3 +13,4 @@ torch-cache/
 handoffs/
 *.pt
 !configs/**
+configs/*.local.yaml

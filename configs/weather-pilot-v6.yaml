@@ -1,0 +1,41 @@
+# Module 3 PILOT on the REAL processed data-v6 (protocol v6) before the full weather-v6 training.
+# Same pilot rules as weather-pilot.yaml (local only, train/validation only, no caches, no upload, no handoff);
+# only the data release differs: everything else (model, training, calibration-v1) comes from weather-v6.yaml.
+#
+#   WKD_PILOT_CONFIG=configs/weather-pilot-v6.yaml ./scripts/run_pilot.sh --input-lock configs/input.local.yaml \
+#     --profile rtx-4090 --name calibration-v1-512-e10 --set max_samples_per_manifest=512 --set train.epochs=10
+#
+# Output: work/weather-pilot-v6[-<name>]/ (never shared with the data-v4 pilots in work/weather-pilot*/).
+# The numbers below are a technical starting point, NOT final hyper-parameters.  Tune on train/validation only;
+# final values go into weather-v6.yaml.
+extends: weather-v6.yaml
+
+pilot: true
+max_samples_per_manifest: 64         # applied to train AND validation, deterministically
+pilot_selection: stratified          # round-robin over weather_protocol groups in manifest order (every label present)
+
+output:
+  path: work/weather-pilot-v6        # run_pilot.sh sets the exact folder (--name / --new-run)
+  repo_id: null
+
+train:
+  epochs: 3
+  batch_size: 16
+  workers: 2
+
+# Re-applied AFTER the GPU profile (which would otherwise set batch_size/workers of the full run); --set wins.
+pilot_train:
+  epochs: 3
+  batch_size: 16
+  workers: 2
+
+# calibration: inherited unchanged from weather-v6.yaml (the pilot must exercise the final method).
+
+# The pilot tunes on train/validation only: no test / ACDC / compound / undefined manifest is read.
+evaluate:
+  test: []
+  optional_test: []
+
+# No probability caches: a pilot never feeds the adaptive gate.
+cache:
+  manifests: []

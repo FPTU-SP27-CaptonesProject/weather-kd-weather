@@ -1,5 +1,7 @@
 # Input lock of Module 3.  Copy to configs/input.local.yaml (git-ignored) or pass the handoff directly:
 #   ./scripts/run_real.sh --input-lock /workspace/handoffs/handoff-data-v4.yaml
+# data-v6: handoffs.data -> /workspace/handoffs/handoff-data-v6.yaml (from the latest commit of the processed repo,
+# `revision: bc455ef5...`), then WKD_CONFIG=configs/weather-v6.yaml / WKD_PILOT_CONFIG=configs/weather-pilot-v6.yaml
 handoffs:
   data: /workspace/handoffs/handoff-data-v4.yaml          # the SAME file Member 2 received; no teacher input
 set:

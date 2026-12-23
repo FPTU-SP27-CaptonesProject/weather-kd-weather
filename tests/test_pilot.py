@@ -243,3 +243,47 @@ def test_run_real_still_caches_uploads_and_hands_off():
     for needed in ("train_weather.py", "cache_weather_probabilities.py", "upload_artifacts.py", "publish_handoff.py"):
         assert needed in steps, needed
     assert "weather-pilot" not in (ROOT / "scripts" / "run_real.sh").read_text()
+
+
+# ------------------------------------------------------------------ data-v6: pilot config + profile-named handoff
+def test_v6_pilot_config_is_the_v6_run_with_pilot_rules():
+    cfg = load_yaml(ROOT / "configs" / "weather-pilot-v6.yaml")
+    full = load_yaml(ROOT / "configs" / "weather-v6.yaml")
+    v4_pilot = load_yaml(ROOT / "configs" / "weather-pilot.yaml")
+    assert cfg["data"] == full["data"] and cfg["data"]["profile"] == "v6"
+    assert cfg["data"]["release_path"] == "releases/data-v6"
+    for k in ("manifests", "model", "calibration", "policy", "artifact"):
+        assert cfg[k] == full[k], k                                     # nothing of the v6 protocol changes
+    for k in ("pilot", "max_samples_per_manifest", "pilot_selection", "train", "pilot_train", "evaluate", "cache"):
+        assert cfg[k] == v4_pilot[k], k                                 # same pilot rules as the v4 pilot
+    assert cfg["output"] == {**full["output"], "path": "work/weather-pilot-v6", "repo_id": None}
+
+
+def _profile_of(script, config):
+    """Run the exact data-profile one-liner of a script on a config (after `extends:`)."""
+    import re
+
+    text = (ROOT / "scripts" / script).read_text()
+    code = re.search(r"PY -c '([^']+)' \"\$CONFIG\"", text).group(1)
+    r = subprocess.run([sys.executable, "-c", code, config], capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def test_run_real_names_the_handoff_after_the_data_profile():
+    text = (ROOT / "scripts" / "run_real.sh").read_text()
+    code = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+    assert not any("handoff-weather-v4" in ln for ln in code)            # no fixed v4 name outside comments
+    assert 'HANDOFF_OUT="handoff-weather-$DATA_PROFILE.yaml"' in text
+    assert 'copy_handoff "$OUT/$HANDOFF_OUT"' in text and '--out "$OUT/$HANDOFF_OUT"' in text
+    assert 'txn_start "WKD_CONFIG=$CONFIG ./scripts/run_real.sh' in text   # resume keeps the v6 config
+    assert _profile_of("run_real.sh", "configs/weather-v4.yaml") == "v4"
+    assert _profile_of("run_real.sh", "configs/weather-v6.yaml") == "v6"
+
+
+def test_run_pilot_v6_uses_its_own_folder_and_keeps_the_config_on_resume():
+    text = (ROOT / "scripts" / "run_pilot.sh").read_text()
+    assert _profile_of("run_pilot.sh", "configs/weather-pilot.yaml") == "v4"
+    assert _profile_of("run_pilot.sh", "configs/weather-pilot-v6.yaml") == "v6"   # through extends: weather-v6.yaml
+    assert 'PREFIX="weather-pilot-$DATA_PROFILE"' in text and 'OUT="$REPO_DIR/work/$PREFIX' in text
+    assert 'txn_start "WKD_PILOT_CONFIG=$CONFIG ./scripts/run_pilot.sh' in text
